@@ -58,10 +58,13 @@ button:focus-visible,a:focus-visible{outline:4px solid var(--sun);outline-offset
     <h1>Orman Rallisi</h1>
     <p>Hayali bir direksiyonu iki elinle tut: sol elin 9'da, sağ elin 3'te. Kameraya 1–1,5 metre uzaklıkta otur ya da dur.</p>
     <div class="rules">
-      <div class="rule"><b>Gaz</b><span>İki elin yumruk, direksiyonu tutuyor</span></div>
-      <div class="rule"><b>Fren</b><span>Bir elinle başparmak yukarı</span></div>
-      <div class="rule"><b>Geri</b><span>Bir elinle başparmak aşağı, öbür elin direksiyonu çevirir</span></div>
-      <div class="rule"><b>Direksiyon</b><span>Yumruklarını direksiyon gibi çevir</span></div>
+      <div class="rule"><b>Gaz</b><span>İki elin de görünsün, direksiyonu tutuyor gibi</span></div>
+      <div class="rule"><b>Fren</b><span>Herhangi bir elinle dur işareti (avucun açık)</span></div>
+      <div class="rule"><b>Geri</b><span>Herhangi bir elinle başparmak aşağı, öbür elin direksiyonu çevirir</span></div>
+      <div class="rule"><b>Direksiyon</b><span>Ellerini direksiyon gibi çevir</span></div>
+    </div>
+    <div class="dev" role="group" aria-label="Hız">
+      <button class="chip" data-mode="yavas">Yavaş</button><button class="chip" data-mode="orta">Orta</button><button class="chip" data-mode="hizli">Hızlı</button>
     </div>
     <button class="go" id="race">Yarışa başla</button>
     <button class="go alt" id="calib">Kalibrasyon</button>
@@ -171,13 +174,16 @@ let CAL = null;
 try { CAL = JSON.parse(localStorage.getItem('yarisCalib') || 'null'); } catch(e){}
 const DEF = {extMid:.92, extGap:.08};
 function calParams(side){
-  const c = CAL && CAL[side];
-  if(!c || !c.fist || !c.gaz || !c.geri) return {extMid:DEF.extMid, extGap:DEF.extGap, face:null};
-  const thumbsOut = Math.min(c.gaz.ext, c.geri.ext);
-  const extMid = (c.fist.ext + thumbsOut)/2, extGap = Math.max(.03, (thumbsOut - c.fist.ext)*.15);
+  const c = CAL && CAL.v === 2 && CAL[side];
+  const P = {extMid:DEF.extMid, extGap:DEF.extGap, face:null, openThr:[1.22, 1.22, 1.22, 1.22]};
+  if(!c || !c.fist || !c.dur || !c.geri) return P;
+  P.extMid = (c.fist.ext + c.geri.ext)/2; P.extGap = Math.max(.03, (c.geri.ext - c.fist.ext)*.15);
   const face = [];
-  for(const k of ['nz', 'f2']){ const sep = (c.gaz[k] - c.geri[k])/2; if(Math.abs(sep) > .1) face.push({k, mid:(c.gaz[k] + c.geri[k])/2, sep}); }
-  return {extMid, extGap, face:face.length ? face : null};
+  for(const k of ['nz', 'f2']){ const sep = (c.geri[k] - c.fist[k])/2; if(Math.abs(sep) > .1) face.push({k, mid:(c.geri[k] + c.fist[k])/2, sep}); }
+  P.face = face.length ? face : null;
+  // açık el eşiği: her parmak için yumruk ile açık el arasının ortası
+  P.openThr = c.fist.fr.map((f, i) => c.dur.fr[i] - f > .15 ? (f + c.dur.fr[i])/2 : 1.22);
+  return P;
 }
 
 /* Bir elin özellikleri. lm: görüntü noktaları (aynalanmış, en-boy düzeltilmiş), wl: dünya noktaları (metre) */
@@ -191,27 +197,35 @@ function handFeatures(lm, wl, side, wheel){
   const f2 = (a2.x*b2.y - a2.y*b2.x)/((Math.hypot(a2.x, a2.y)*Math.hypot(b2.x, b2.y)) || 1e-3);
   const v = sub(lm[4], lm[2]), vl = Math.hypot(v.x, v.y) || 1e-3, c = Math.cos(wheel), sn = Math.sin(wheel);
   const dirY = (-v.x*sn + v.y*c)/vl;                                 // direksiyonun kendi "yukarı"sına göre: -1 yukarı, +1 aşağı
-  return {ext, touch, curl, nz:n.z/nl, f2, dirY};
+  const fr = [5, 9, 13, 17].map(k => d3(wl[k + 3], wl[0])/(d3(wl[k + 1], wl[0]) || 1e-3));   // parmak açıklığı (açık ≈1,5, kıvrık ≈0,8)
+  return {ext, touch, curl, nz:n.z/nl, f2, dirY, fr};
 }
-function handVote(h, side, prevOut){
+/* Bir elin oyu: 'dur' (açık el) · 'dislike' (başparmak aşağı) · 'el' (başka her şey, gaz için yeterli) */
+function handVote(h, side, prev){
   const P = calParams(side);
-  let out = prevOut ? h.ext > P.extMid - P.extGap : h.ext > P.extMid + P.extGap;
-  if((h.g === 'Closed_Fist' && h.gs > .8 && h.ext < P.extMid + P.extGap*2) || h.touch < .18) out = false;
-  h.out = out; h.extMid = P.extMid;
-  if(!out){ h.vote = 'yumruk'; h.s = 0; return; }
+  h.extMid = P.extMid;
+  const nOpen = h.fr.filter((q, i) => q > P.openThr[i]).length;
+  const mOpen = h.g === 'Open_Palm' && h.gs > .6;
+  h.nOpen = nOpen;
+  h.open = prev.open ? (nOpen >= 3 || mOpen) : (nOpen >= 4 || (nOpen >= 3 && mOpen));
+  if(h.open){ h.vote = 'dur'; h.out = false; h.s = 0; return; }
+  let out = prev.out ? h.ext > P.extMid - P.extGap : h.ext > P.extMid + P.extGap;
+  if((h.g === 'Closed_Fist' && h.gs > .8 && h.ext < P.extMid + P.extGap*2) || h.touch < .18 || nOpen >= 2) out = false;
+  h.out = out;
+  if(!out){ h.vote = 'el'; h.s = 0; return; }
   let face = 0;
   if(P.face){ for(const f of P.face) face += clamp((h[f.k] - f.mid)/f.sep, -1, 1); face /= P.face.length; }
-  const dir = clamp(-h.dirY*1.5, -1, 1);
-  const model = h.g === 'Thumb_Up' ? h.gs : h.g === 'Thumb_Down' ? -h.gs : 0;
+  const dir = clamp(h.dirY*1.5, -1, 1);                                    // artı = aşağı
+  const model = h.g === 'Thumb_Down' ? h.gs : h.g === 'Thumb_Up' ? -h.gs : 0;
   h.face = face; h.dir = dir; h.model = model;
   h.s = P.face ? .4*face + .35*dir + .25*model : .55*dir + .45*model;
-  h.vote = h.s > .25 ? 'like' : h.s < -.25 ? 'dislike' : 'belirsiz';
+  h.vote = h.s > .3 ? 'dislike' : 'el';
 }
 
 const CTL = {
   hands:{L:null, R:null}, seenT:{L:-9, R:-9}, out:{L:false, R:false},
   fL:{x:new OneEuro(), y:new OneEuro()}, fR:{x:new OneEuro(), y:new OneEuro()},
-  wheel:0, steer:0, src:'-', C:null, rad:0, state:'yok', cand:'yok', pendT:0, lastT:0, fps:0, fpsN:0, fpsT:0, count:0, log:[]
+  wheel:0, steer:0, src:'-', C:null, rad:0, state:'yok', openS:{L:false, R:false}, cand:'yok', pendT:0, lastT:0, fps:0, fpsN:0, fpsT:0, count:0, log:[]
 };
 function setState(s, t){ CTL.state = s; CTL.log.push({t, s}); if(CTL.log.length > 6) CTL.log.shift(); if(REC.on) REC.events.push([+(t - REC.t0).toFixed(3), s]); }
 
@@ -249,12 +263,12 @@ function processHands(res, t){
   for(const side of ['L', 'R']){
     const h = CTL.hands[side];
     if(!h) continue;
-    if(h.ft !== t){ Object.assign(h, handFeatures(h.lm, h.wl, side, CTL.wheel)); h.ft = t; handVote(h, side, CTL.out[side]); CTL.out[side] = h.out; }
+    if(h.ft !== t){ Object.assign(h, handFeatures(h.lm, h.wl, side, CTL.wheel)); h.ft = t; handVote(h, side, {out:CTL.out[side], open:CTL.openS[side]}); CTL.out[side] = h.out; CTL.openS[side] = h.open; }
   }
   /* direksiyon:
      iki el de yumruksa → iki elin arasındaki çizginin açısı; aynı anda direksiyonun merkezi ve yarıçapı öğrenilir
      bir el başparmak işareti yapıyorsa ya da tek el görünüyorsa → sadece yumruk olan elin merkeze göre açısı */
-  const grip = h => h && h.vote === 'yumruk';
+  const grip = h => h && h.vote !== 'dislike';   // dislike yapan el direksiyonu bırakmış sayılır
   let wheel = null;
   if(grip(hL) && grip(hR)){
     wheel = Math.atan2(hR.pc.y - hL.pc.y, hR.pc.x - hL.pc.x); CTL.src = 'iki el';
@@ -281,15 +295,14 @@ function processHands(res, t){
   const votes = [hL, hR].filter(Boolean).map(h => h.vote);
   let cand;
   if(!votes.length) cand = 'yok';
-  else if(votes.includes('like')) cand = 'fren';
-  else if(votes.includes('dislike')) cand = 'geri';
-  else if(votes.length === 2 && votes.every(v => v === 'yumruk')) cand = 'gaz';
-  else if(votes.includes('belirsiz')) cand = CTL.state === 'yok' ? 'boşta' : CTL.state;   // geçiş anı: son kararı koru
-  else cand = 'boşta';                                                                   // tek el yumruk: araba boşta kayar
+  else if(votes.includes('dur')) cand = 'fren';          // dur işareti her şeyi ezer
+  else if(votes.includes('dislike')) cand = 'geri';      // dislike gazı ezer
+  else if(votes.length === 2) cand = 'gaz';              // iki el görünüyor: gaz
+  else cand = 'boşta';                                   // tek el görünüyor: boşta kayar
   if(cand !== CTL.state){
     if(cand !== CTL.cand){ CTL.cand = cand; CTL.pendT = 0; }
     CTL.pendT += dt;
-    const need = cand === 'fren' ? .1 : cand === 'geri' ? .35 : cand === 'yok' ? .3 : .15;
+    const need = cand === 'fren' ? .1 : cand === 'geri' ? .3 : cand === 'yok' ? .3 : cand === 'boşta' ? .25 : .15;
     if(CTL.pendT >= need) setState(cand, t);
   } else { CTL.cand = cand; CTL.pendT = 0; }
 }
@@ -302,9 +315,9 @@ function detect(){
 
 /* ================= KALİBRASYON ================= */
 const CSTEPS = [
-  {k:'grip', t:'Direksiyonu iki yumrukla tut', s:'Sol el 9\'da, sağ el 3\'te', d:1},
-  {k:'fist', t:'Yumrukların direksiyonda kalsın', s:'İki yumruk: GAZ', d:1.6},
-  {k:'gaz',  t:'İki başparmak yukarı', s:'Like işareti: FREN', d:1.6},
+  {k:'grip', t:'Ellerini direksiyonu tutar gibi kaldır', s:'Sol el 9\'da, sağ el 3\'te', d:1},
+  {k:'fist', t:'İki elin yumruk olsun', s:'Direksiyonu sıkıca tut', d:1.6},
+  {k:'dur',  t:'İki elini aç, avuçların kameraya baksın', s:'Dur işareti: FREN', d:1.6},
   {k:'geri', t:'Bileklerini çevir, başparmaklar aşağı', s:'Dislike işareti: GERİ', d:1.6}
 ];
 const CB = {step:0, prog:0, samples:null, done:false, report:[]};
@@ -316,12 +329,12 @@ function calibSample(hL, hR, dt){
   CB.prog += dt;
   if(st.k !== 'grip' && CB.prog > .5){
     for(const [side, h] of [['L', hL], ['R', hR]]){
-      const S = CB.samples[side][st.k] ||= {ext:[], nz:[], f2:[]};
-      S.ext.push(h.ext); S.nz.push(h.nz); S.f2.push(h.f2);
+      const S = CB.samples[side][st.k] ||= {ext:[], nz:[], f2:[], fr:[[], [], [], []]};
+      S.ext.push(h.ext); S.nz.push(h.nz); S.f2.push(h.f2); h.fr.forEach((q, i) => S.fr[i].push(q));
     }
   }
   if(CB.prog >= st.d){
-    if(st.k !== 'grip') for(const side of ['L', 'R']){ const S = CB.samples[side][st.k]; CB.newCal[side][st.k] = {ext:median(S.ext), nz:median(S.nz), f2:median(S.f2)}; }
+    if(st.k !== 'grip') for(const side of ['L', 'R']){ const S = CB.samples[side][st.k]; CB.newCal[side][st.k] = {ext:median(S.ext), nz:median(S.nz), f2:median(S.f2), fr:S.fr.map(median)}; }
     sfx(660, 990, .15); CB.step++; CB.prog = 0;
     if(CB.step >= CSTEPS.length) calibFinish();
   }
@@ -332,14 +345,14 @@ function calibFinish(){
   let good = true;
   for(const side of ['L', 'R']){
     const c = CB.newCal[side], name = side === 'L' ? 'Sol el' : 'Sağ el';
-    const gap = Math.min(c.gaz.ext, c.geri.ext) - c.fist.ext;
-    const face = Math.max(Math.abs(c.gaz.nz - c.geri.nz), Math.abs(c.gaz.f2 - c.geri.f2));
-    rep.push(`${name}: başparmak farkı ${gap > .15 ? 'iyi' : gap > .07 ? 'yeterli' : 'zayıf'} (${gap.toFixed(2)}), el yüzü farkı ${face > .5 ? 'iyi' : face > .2 ? 'yeterli' : 'zayıf'} (${face.toFixed(2)})`);
-    if(gap < .07) good = false;
+    const gap = c.geri.ext - c.fist.ext;
+    const open = Math.min(...c.dur.fr.map((q, i) => q - c.fist.fr[i]));
+    rep.push(`${name}: açık el farkı ${open > .4 ? 'iyi' : open > .15 ? 'yeterli' : 'zayıf'} (${open.toFixed(2)}), başparmak farkı ${gap > .15 ? 'iyi' : gap > .07 ? 'yeterli' : 'zayıf'} (${gap.toFixed(2)})`);
+    if(gap < .07 || open < .15) good = false;
   }
   CB.report = rep;
-  if(good){ CAL = CB.newCal; try { localStorage.setItem('yarisCalib', JSON.stringify(CAL)); } catch(e){} CB.report.push('Kalibrasyon kaydedildi.'); }
-  else CB.report.push('Yumruk ile başparmak farkı az. Kaydedilmedi, varsayılan ayarlar kullanılacak. Tekrar dene.');
+  if(good){ CAL = {v:2, ...CB.newCal}; try { localStorage.setItem('yarisCalib', JSON.stringify(CAL)); } catch(e){} CB.report.push('Kalibrasyon kaydedildi.'); }
+  else CB.report.push('Yumruk ile açık el ya da başparmak farkı az. Kaydedilmedi, varsayılan ayarlar kullanılacak. Tekrar dene.');
   calibNoteUpdate();
 }
 
@@ -381,7 +394,13 @@ function controls(){
 }
 
 /* ================= YOL (yalancı 3D) ================= */
-const SEG = 200, RW = 2000, DRAW = 230, CAMH = 1500, CAMD = 1/Math.tan(50*Math.PI/180), MAXS = SEG*55;
+const MODES = {yavas:{n:'Yavaş', sp:.65, steer:.85}, orta:{n:'Orta', sp:1, steer:1}, hizli:{n:'Hızlı', sp:1.35, steer:1.2}};
+let modeKey = 'orta';
+try { modeKey = localStorage.getItem('yarisMod') || 'orta'; } catch(e){}
+if(!MODES[modeKey]) modeKey = 'orta';
+let MODE = MODES[modeKey];
+const SEG = 200, RW = 2000, DRAW = 230, CAMH = 1500, CAMD = 1/Math.tan(50*Math.PI/180), BASES = SEG*55;
+let MAXS = BASES*MODE.sp;
 const PLZ = CAMH*CAMD, CENT = .12;
 const CRIT = [
   {n:'Kedi', c:'#ffa94d', d:'#d9771f', ear:'tri'}, {n:'Köpek', c:'#c8915a', d:'#8d5a2b', ear:'flop'},
@@ -458,7 +477,7 @@ function update(dt){
     else if(state === 'fren') G.speed -= Math.sign(G.speed)*Math.min(Math.abs(G.speed), MAXS*1.1*dt);
     else G.speed -= Math.sign(G.speed)*Math.min(Math.abs(G.speed), (state === 'yok' ? MAXS*.6 : MAXS/7)*dt);
     G.speed = clamp(G.speed, -MAXS*.25, MAXS);
-    G.x += steer*dt*(.7 + 1.9*Math.abs(pct))*Math.sign(G.speed || 1);
+    G.x += steer*dt*(.7 + 1.9*Math.abs(pct))*MODE.steer*Math.sign(G.speed || 1);
     const seg = findSeg(G.d + PLZ);
     G.x -= dt*2*pct*pct*seg.curve*CENT;
     if(Math.abs(G.x) > 1 && Math.abs(G.speed) > MAXS*.3) G.speed -= Math.sign(G.speed)*MAXS*1.3*dt;
@@ -583,8 +602,8 @@ function drawPreview(){
   }
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 12); ctx.stroke();
 }
-const VCOL = {gaz:'#3ddc84', geri:'#ffb627', fren:'#ff4f7a', yumruk:'#3ddc84', like:'#ff4f7a', dislike:'#ffb627', belirsiz:'#cfd8e3', 'boşta':'#cfd8e3', yok:'#cfd8e3'};
-const SNAME = {gaz:'GAZ', geri:'GERİ', fren:'FREN', 'boşta':'BOŞTA', yok:'ELLERİNİ GÖSTER', belirsiz:'?', yumruk:'yumruk', like:'like', dislike:'dislike'};
+const VCOL = {gaz:'#3ddc84', geri:'#ffb627', fren:'#ff4f7a', el:'#3ddc84', dur:'#ff4f7a', dislike:'#ffb627', 'boşta':'#cfd8e3', yok:'#cfd8e3'};
+const SNAME = {gaz:'GAZ', geri:'GERİ', fren:'FREN', 'boşta':'BOŞTA', yok:'ELLERİNİ GÖSTER', el:'el', dur:'dur', dislike:'dislike'};
 function drawWheel(){
   const r = Math.min(80, W*.09), cx = r + 24, cy = H - r - 24, a = CTL.src !== '-' ? CTL.wheel : G.steerVis*.9;
   ctx.save(); ctx.translate(cx, cy); ctx.rotate(a);
@@ -639,15 +658,15 @@ function drawPanel(){
   const w = Math.min(560, W - 24), h = 200, x = W - w - 12, y = Math.max(70, H - h - 24 - mapSize());
   ctx.fillStyle = 'rgba(10,16,32,.8)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.fill();
   ctx.font = '600 13px system-ui,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = '#fff';
-  ctx.fillText(`Model: el işareti (${delegate}) · çıkarım ${CTL.fps.toFixed(0)} fps · direksiyon ${(CTL.wheel*180/Math.PI).toFixed(0)}° (${CTL.src}) · karar ${SNAME[CTL.state]} · kalibrasyon ${CAL ? 'var' : 'yok'}`, x + 10, y + 8, w - 20);
+  ctx.fillText(`Model: el işareti (${delegate}) · çıkarım ${CTL.fps.toFixed(0)} fps · direksiyon ${(CTL.wheel*180/Math.PI).toFixed(0)}° (${CTL.src}) · karar ${SNAME[CTL.state]} · kalibrasyon ${CAL && CAL.v === 2 ? 'var' : 'yok'} · mod ${MODE.n}`, x + 10, y + 8, w - 20);
   ['L', 'R'].forEach((side, i) => {
     const h0 = CTL.hands[side], cx = x + 10 + i*(w/2), cy = y + 34;
     ctx.fillStyle = '#ffd23f'; ctx.fillText(side === 'L' ? 'SOL EL' : 'SAĞ EL', cx, cy);
     ctx.fillStyle = '#fff';
     if(!h0){ ctx.fillText('görünmüyor', cx, cy + 20); return; }
     const L = [
-      `başparmak ${h0.ext.toFixed(2)} (eşik ${h0.extMid.toFixed(2)}) ${h0.out ? 'AÇIK' : 'içeride'}`,
-      `el yüzü nz ${h0.nz.toFixed(2)} · 2D ${h0.f2.toFixed(2)} → ${h0.face !== undefined && h0.out ? h0.face.toFixed(2) : '-'}`,
+      `parmaklar ${h0.fr.map(q => q.toFixed(1)).join(' ')} · açık ${h0.nOpen}/4 ${h0.open ? 'DUR' : ''}`,
+      `başparmak ${h0.ext.toFixed(2)} (eşik ${h0.extMid.toFixed(2)}) ${h0.out ? 'AÇIK' : 'içeride'} · el yüzü ${h0.out && h0.face !== undefined ? h0.face.toFixed(2) : '-'}`,
       `yön ${h0.dirY.toFixed(2)} → ${h0.out ? h0.dir.toFixed(2) : '-'}`,
       `model ${h0.g} ${h0.gs.toFixed(2)}`,
       `toplam ${h0.out ? h0.s.toFixed(2) : '-'} · oy ${SNAME[h0.vote]}`
@@ -688,7 +707,7 @@ function loop(){
   if(phase === 'calib') drawCalib();
   if(phase === 'count') outlined(String(Math.ceil(countT)), W/2, H*.35, Math.round(Math.min(W, H)*.25), '#ffd23f');
   $('hudL').textContent = `Altın: ${G.coins} · Sıra: ${place()}/${G.karts.length + 1}`;
-  $('hudR').textContent = `${Math.round(Math.abs(G.speed)/MAXS*120)} km/s · ${Math.ceil(timeLeft)}`;
+  $('hudR').textContent = `${Math.round(Math.abs(G.speed)/BASES*120)} km/s · ${Math.ceil(timeLeft)}`;
   const m = framing(), el = $('msg'); el.hidden = !m; if(m) el.textContent = m;
   requestAnimationFrame(loop);
 }
@@ -730,6 +749,13 @@ function endRace(){
 }
 function toMenu(){ phase = 'menu'; REC.stop(); engineSound(0, false); $('hud').hidden = true; $('over').hidden = true; $('menu').hidden = false; calibNoteUpdate(); }
 function calibNoteUpdate(){ $('calibNote').textContent = CAL ? 'Kalibrasyon kayıtlı. Başka bir çocuk oynayacaksa tekrar kalibre et.' : 'İlk yarıştan önce kalibrasyon yapmanı öneririm (15 saniye).'; }
+function modeLabels(){ document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === modeKey)); }
+document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
+  modeKey = b.dataset.mode; MODE = MODES[modeKey]; MAXS = BASES*MODE.sp;
+  try { localStorage.setItem('yarisMod', modeKey); } catch(e){}
+  modeLabels();
+}));
+modeLabels();
 function devLabels(){
   $('devPanel').textContent = 'Ölçüm paneli: ' + (DEV.panel ? 'Açık' : 'Kapalı'); $('devPanel').setAttribute('aria-pressed', DEV.panel);
   $('devRec').textContent = 'El kaydı: ' + (DEV.rec ? 'Açık' : 'Kapalı'); $('devRec').setAttribute('aria-pressed', DEV.rec);
@@ -745,7 +771,7 @@ $('devRec').addEventListener('click', () => { DEV.rec = !DEV.rec; saveDev(); dev
 cv.addEventListener('pointerdown', () => { if(phase === 'calib' && CB.done) toMenu(); });
 devLabels(); calibNoteUpdate();
 $('camBtn').addEventListener('click', switchCam); $('camHud').addEventListener('click', switchCam); camLabels();
-globalThis.__YARIS = {CTL, CB, G, handFeatures, handVote, processHands, calibStart, get CAL(){ return CAL; }, set phase(v){ phase = v; }, get phase(){ return phase; }, raceReset, update, startRace, get CURVES(){ return CURVES; }, get trackLen(){ return trackLen; }, nextCurve};
+globalThis.__YARIS = {setMode:k=>{ modeKey=k; MODE=MODES[k]; MAXS=BASES*MODE.sp; }, get MAXS(){ return MAXS; }, CTL, CB, G, handFeatures, handVote, processHands, calibStart, get CAL(){ return CAL; }, set phase(v){ phase = v; }, get phase(){ return phase; }, raceReset, update, startRace, get CURVES(){ return CURVES; }, get trackLen(){ return trackLen; }, nextCurve};
 }
 </script>
 </body>
